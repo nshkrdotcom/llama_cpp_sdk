@@ -20,8 +20,9 @@ IO.puts("== Non-Streaming Chat (#{Client.base_url(client)}) ==")
       %{role: "system", content: "Answer briefly."},
       %{role: "user", content: "Reply with a short greeting."}
     ],
-    max_tokens: 32,
-    temperature: 0.2
+    max_tokens: 128,
+    temperature: 0.2,
+    reasoning_effort: "none"
   })
 
 content = get_in(response, ["choices", Access.at(0), "message", "content"]) || ""
@@ -34,8 +35,9 @@ IO.puts("\n== SSE Streaming Chat ==")
   Client.chat(client, %{
     model: model,
     messages: [%{role: "user", content: "Count from 1 to 5 separated by commas."}],
-    max_tokens: 32,
+    max_tokens: 128,
     temperature: 0.0,
+    reasoning_effort: "none",
     stream: true
   })
 

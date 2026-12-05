@@ -30,8 +30,9 @@ schema = %{
       %{role: "user", content: "Return JSON describing Elixir and its BEAM VM."}
     ],
     response_format: Client.json_schema_format("runtime_info", schema),
-    max_tokens: 64,
-    temperature: 0.0
+    max_tokens: 128,
+    temperature: 0.0,
+    reasoning_effort: "none"
   })
 
 raw_json = get_in(schema_resp, ["choices", Access.at(0), "message", "content"]) || ""
@@ -47,8 +48,9 @@ IO.puts("\n== 2. Deterministic GBNF Grammar Output ==")
       %{role: "user", content: "Is Elixir a functional language? Answer yes or no."}
     ],
     grammar: ~s(root ::= "yes" | "no"),
-    max_tokens: 8,
-    temperature: 0.0
+    max_tokens: 16,
+    temperature: 0.0,
+    reasoning_effort: "none"
   })
 
 answer = get_in(grammar_resp, ["choices", Access.at(0), "message", "content"]) || ""

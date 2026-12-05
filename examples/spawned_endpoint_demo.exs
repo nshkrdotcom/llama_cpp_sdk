@@ -86,8 +86,9 @@ try do
     Client.chat(client, %{
       model: "spawned-demo",
       messages: [%{role: "user", content: "Reply with the word OK."}],
-      max_tokens: 16,
-      temperature: 0.0
+      max_tokens: 64,
+      temperature: 0.0,
+      reasoning_effort: "none"
     })
 
   text = get_in(reply, ["choices", Access.at(0), "message", "content"]) || ""
