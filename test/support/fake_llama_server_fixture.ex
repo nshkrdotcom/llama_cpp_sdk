@@ -72,7 +72,7 @@ defmodule LlamaCppSdk.TestSupport.FakeLlamaServerFixture do
 
   @spec script_path() :: String.t()
   def script_path do
-    Path.expand("../../examples/support/fake_llama_server.py", __DIR__)
+    Path.expand("fake_llama_server.py", __DIR__)
   end
 
   defp unique_state_dir do

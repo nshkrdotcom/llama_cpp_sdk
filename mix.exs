@@ -133,6 +133,7 @@ defmodule LlamaCppSdk.MixProject do
       files: [
         "lib",
         "guides",
+        "examples",
         "assets/*.svg",
         ".formatter.exs",
         "mix.exs",
