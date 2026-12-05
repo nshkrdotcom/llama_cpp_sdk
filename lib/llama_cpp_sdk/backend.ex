@@ -1,7 +1,6 @@
 defmodule LlamaCppSdk.Backend do
   @moduledoc false
 
-  alias ExecutionPlane.ProcessExit
   alias SelfHostedInferenceCore.Backend, as: BackendBehaviour
   alias SelfHostedInferenceCore.Backend.{StartupPlan, TransportPlan}
   alias SelfHostedInferenceCore.{BackendManifest, InstanceSpec}
@@ -117,7 +116,10 @@ defmodule LlamaCppSdk.Backend do
     {:stop, {:llama_server_transport_error, reason}, state}
   end
 
-  def handle_transport_event({:exit, %ProcessExit{} = exit}, state) do
+  def handle_transport_event(
+        {:exit, %{status: _, code: _, signal: _, reason: _, stderr: _} = exit},
+        state
+      ) do
     exit = redact_exit(exit, state)
     stderr = if(exit.stderr in [nil, ""], do: state.stderr, else: exit.stderr)
 
@@ -267,8 +269,8 @@ defmodule LlamaCppSdk.Backend do
     end)
   end
 
-  defp redact_exit(%ProcessExit{} = exit, state) do
-    %{exit | stderr: redact_text(exit.stderr, state)}
+  defp redact_exit(%{stderr: stderr} = exit, state) do
+    %{exit | stderr: redact_text(stderr, state)}
   end
 
   defp redact_text(nil, _state), do: nil

@@ -38,11 +38,11 @@ defmodule LlamaCppSdk.MixProject do
   defp deps do
     [
       workspace_dep({:self_hosted_inference_core, "~> 0.1.0"}),
-      workspace_dep({:execution_plane, "~> 0.1.0"}),
-      workspace_dep({:execution_plane_process, "~> 0.1.0"}),
-      {:ex_doc, "~> 0.40", only: :dev, runtime: false},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
-      {:dialyxir, "~> 1.4", only: :dev, runtime: false}
+      workspace_dep({:execution_plane, "~> 0.3.2"}),
+      workspace_dep({:execution_plane_process, "~> 0.3.3"}),
+      {:ex_doc, "~> 0.40.5", only: :dev, runtime: false},
+      {:credo, "~> 1.7.19", only: [:dev, :test], runtime: false},
+      {:dialyxir, "~> 1.4.9", only: :dev, runtime: false}
     ]
   end
 
