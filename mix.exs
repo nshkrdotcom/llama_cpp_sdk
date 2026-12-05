@@ -3,7 +3,7 @@ if bootstrap = System.get_env("MIX_WORKSPACE_OPS_BOOTSTRAP"), do: Code.require_f
 defmodule LlamaCppSdk.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/nshkrdotcom/llama_cpp_sdk"
   @homepage_url "https://hex.pm/packages/llama_cpp_sdk"
 
@@ -40,6 +40,9 @@ defmodule LlamaCppSdk.MixProject do
       workspace_dep({:self_hosted_inference_core, "~> 0.1.0"}),
       workspace_dep({:execution_plane, "~> 0.3.2"}),
       workspace_dep({:execution_plane_process, "~> 0.3.3"}),
+      {:jason, "~> 1.4.5"},
+      {:req, "~> 0.7.5"},
+      {:plug, "~> 1.20", only: :test},
       {:ex_doc, "~> 0.40.5", only: :dev, runtime: false},
       {:credo, "~> 1.7.19", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4.9", only: :dev, runtime: false}
@@ -48,9 +51,9 @@ defmodule LlamaCppSdk.MixProject do
 
   defp description do
     """
-    First concrete self-hosted inference backend for llama.cpp, owning
-    llama-server boot specs, readiness probes, stop semantics, and endpoint
-    publication through self_hosted_inference_core.
+    Elixir SDK and self_hosted_inference_core backend for llama.cpp / llama-server,
+    providing both a cross-platform HTTP/SSE client and managed boot-spec, probe,
+    stop, and endpoint-publication runtime support.
     """
   end
 
@@ -65,6 +68,7 @@ defmodule LlamaCppSdk.MixProject do
       assets: %{"assets" => "assets"},
       extras: [
         "README.md": [title: "Overview", filename: "overview"],
+        "guides/http_client.md": [title: "HTTP Client & Server Setup"],
         "guides/architecture.md": [title: "Architecture"],
         "guides/boot_spec.md": [title: "Boot Spec"],
         "guides/readiness_and_health.md": [title: "Readiness And Health"],
@@ -76,6 +80,7 @@ defmodule LlamaCppSdk.MixProject do
       groups_for_extras: [
         "Project Overview": [
           "README.md",
+          "guides/http_client.md",
           "guides/architecture.md",
           "guides/boot_spec.md",
           "guides/readiness_and_health.md",
@@ -86,17 +91,21 @@ defmodule LlamaCppSdk.MixProject do
         ],
         "Project Reference": [
           "CHANGELOG.md",
-          "LICENSE.md"
+          "LICENSE"
         ]
       ],
       groups_for_modules: [
         "Public API": [
           LlamaCppSdk,
-          LlamaCppSdk.BootSpec
+          LlamaCppSdk.Client,
+          LlamaCppSdk.BootSpec,
+          LlamaCppSdk.GovernedAuthority,
+          LlamaCppSdk.Error
         ],
         "Backend Runtime": [
           LlamaCppSdk.Backend,
-          LlamaCppSdk.CommandBuilder
+          LlamaCppSdk.CommandBuilder,
+          LlamaCppSdk.SSE
         ],
         "Runtime Semantics": [
           LlamaCppSdk.Probes,
@@ -123,6 +132,7 @@ defmodule LlamaCppSdk.MixProject do
       },
       files: [
         "lib",
+        "guides",
         "assets/*.svg",
         ".formatter.exs",
         "mix.exs",

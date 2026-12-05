@@ -151,6 +151,34 @@ defmodule LlamaCppSdk.BackendIntegrationTest do
              "Fake llama response: phase 4 streaming contract"
 
     assert stream_body =~ "[DONE]"
+
+    client = LlamaCppSdk.client(resolution.endpoint)
+    assert LlamaCppSdk.local?(client)
+    assert LlamaCppSdk.Client.ready?(client)
+    assert {:ok, %{"data" => [%{"id" => "fixture-qwen"}]}} = LlamaCppSdk.Client.models(client)
+
+    assert {:ok, client_chat} =
+             LlamaCppSdk.Client.chat(client, %{
+               model: "fixture-qwen",
+               messages: [%{role: "user", content: "client live contract"}]
+             })
+
+    assert get_in(client_chat, ["choices", Access.at(0), "message", "content"]) ==
+             "Fake llama response: client live contract"
+
+    assert {:ok, client_stream} =
+             LlamaCppSdk.Client.chat(client, %{
+               model: "fixture-qwen",
+               messages: [%{role: "user", content: "client stream contract"}],
+               stream: true
+             })
+
+    streamed =
+      Enum.map_join(client_stream, fn event ->
+        get_in(event, ["choices", Access.at(0), "delta", "content"]) || ""
+      end)
+
+    assert streamed == "Fake llama response: client stream contract"
   end
 
   test "tracks degraded health after endpoint publication" do

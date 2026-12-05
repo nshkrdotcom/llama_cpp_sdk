@@ -2,7 +2,7 @@
 
 defmodule LlamaCppSdk.BootSpec do
   @moduledoc """
-  Canonical `llama-server` boot spec for the first `:spawned` backend release.
+  Canonical `llama-server` boot spec for `:spawned` backend launches.
   """
 
   alias LlamaCppSdk.GovernedAuthority
@@ -22,6 +22,18 @@ defmodule LlamaCppSdk.BootSpec do
             threads_batch: nil,
             parallel: nil,
             flash_attn: :auto,
+            cache_type_k: nil,
+            cache_type_v: nil,
+            jinja: false,
+            fit: nil,
+            reasoning: nil,
+            reasoning_format: nil,
+            reasoning_effort: nil,
+            reasoning_budget: nil,
+            context_shift: nil,
+            metrics: false,
+            props: false,
+            slots: false,
             embeddings: false,
             api_key: nil,
             api_key_file: nil,
@@ -42,6 +54,8 @@ defmodule LlamaCppSdk.BootSpec do
             headers: %{}
 
   @type flash_attn :: :on | :off | :auto
+  @type fit_mode :: :on | :off | nil
+  @type reasoning_mode :: :on | :off | :auto | nil
   @type gpu_layers :: non_neg_integer() | :auto | :all
   @type pooling :: :none | :mean | :cls | :last | :rank | nil
   @pooling_by_name %{
@@ -76,6 +90,18 @@ defmodule LlamaCppSdk.BootSpec do
           threads_batch: pos_integer() | nil,
           parallel: pos_integer() | nil,
           flash_attn: flash_attn(),
+          cache_type_k: String.t() | nil,
+          cache_type_v: String.t() | nil,
+          jinja: boolean(),
+          fit: fit_mode(),
+          reasoning: reasoning_mode(),
+          reasoning_format: String.t() | nil,
+          reasoning_effort: String.t() | nil,
+          reasoning_budget: integer() | nil,
+          context_shift: boolean() | nil,
+          metrics: boolean(),
+          props: boolean(),
+          slots: boolean(),
           embeddings: boolean(),
           api_key: String.t() | nil,
           api_key_file: String.t() | nil,
@@ -118,6 +144,25 @@ defmodule LlamaCppSdk.BootSpec do
          {:ok, parallel} <-
            normalize_optional_pos_integer(fetch(attrs, :parallel, nil), :parallel),
          {:ok, flash_attn} <- normalize_flash_attn(fetch(attrs, :flash_attn, :auto)),
+         {:ok, cache_type_k} <-
+           normalize_optional_binary(fetch(attrs, :cache_type_k, nil), :cache_type_k),
+         {:ok, cache_type_v} <-
+           normalize_optional_binary(fetch(attrs, :cache_type_v, nil), :cache_type_v),
+         {:ok, jinja} <- normalize_boolean(fetch(attrs, :jinja, false), :jinja),
+         {:ok, fit} <- normalize_optional_on_off(fetch(attrs, :fit, nil), :fit),
+         {:ok, reasoning} <-
+           normalize_optional_on_off_auto(fetch(attrs, :reasoning, nil), :reasoning),
+         {:ok, reasoning_format} <-
+           normalize_optional_binary(fetch(attrs, :reasoning_format, nil), :reasoning_format),
+         {:ok, reasoning_effort} <-
+           normalize_optional_binary(fetch(attrs, :reasoning_effort, nil), :reasoning_effort),
+         {:ok, reasoning_budget} <-
+           normalize_optional_integer(fetch(attrs, :reasoning_budget, nil), :reasoning_budget),
+         {:ok, context_shift} <-
+           normalize_optional_boolean(fetch(attrs, :context_shift, nil), :context_shift),
+         {:ok, metrics} <- normalize_boolean(fetch(attrs, :metrics, false), :metrics),
+         {:ok, props} <- normalize_boolean(fetch(attrs, :props, false), :props),
+         {:ok, slots} <- normalize_boolean(fetch(attrs, :slots, false), :slots),
          {:ok, embeddings} <- normalize_boolean(fetch(attrs, :embeddings, false), :embeddings),
          {:ok, api_key} <- normalize_optional_binary(fetch(attrs, :api_key, nil), :api_key),
          {:ok, api_key_file} <-
@@ -171,6 +216,18 @@ defmodule LlamaCppSdk.BootSpec do
          threads_batch: threads_batch,
          parallel: parallel,
          flash_attn: flash_attn,
+         cache_type_k: cache_type_k,
+         cache_type_v: cache_type_v,
+         jinja: jinja,
+         fit: fit,
+         reasoning: reasoning,
+         reasoning_format: reasoning_format,
+         reasoning_effort: reasoning_effort,
+         reasoning_budget: reasoning_budget,
+         context_shift: context_shift,
+         metrics: metrics,
+         props: props,
+         slots: slots,
          embeddings: embeddings,
          api_key: api_key,
          api_key_file: api_key_file,
@@ -223,6 +280,18 @@ defmodule LlamaCppSdk.BootSpec do
       threads_batch: spec.threads_batch,
       parallel: spec.parallel,
       flash_attn: spec.flash_attn,
+      cache_type_k: spec.cache_type_k,
+      cache_type_v: spec.cache_type_v,
+      jinja: spec.jinja,
+      fit: spec.fit,
+      reasoning: spec.reasoning,
+      reasoning_format: spec.reasoning_format,
+      reasoning_effort: spec.reasoning_effort,
+      reasoning_budget: spec.reasoning_budget,
+      context_shift: spec.context_shift,
+      metrics: spec.metrics,
+      props: spec.props,
+      slots: spec.slots,
       embeddings: spec.embeddings,
       api_key: spec.api_key,
       api_key_file: spec.api_key_file,
@@ -359,6 +428,33 @@ defmodule LlamaCppSdk.BootSpec do
 
   defp normalize_boolean(value, _field) when is_boolean(value), do: {:ok, value}
   defp normalize_boolean(value, field), do: {:error, {field, value}}
+
+  defp normalize_optional_boolean(nil, _field), do: {:ok, nil}
+  defp normalize_optional_boolean(value, field), do: normalize_boolean(value, field)
+
+  defp normalize_optional_integer(nil, _field), do: {:ok, nil}
+  defp normalize_optional_integer(value, _field) when is_integer(value), do: {:ok, value}
+  defp normalize_optional_integer(value, field), do: {:error, {field, value}}
+
+  defp normalize_optional_on_off(nil, _field), do: {:ok, nil}
+  defp normalize_optional_on_off(true, _field), do: {:ok, :on}
+  defp normalize_optional_on_off(false, _field), do: {:ok, :off}
+  defp normalize_optional_on_off(:on, _field), do: {:ok, :on}
+  defp normalize_optional_on_off(:off, _field), do: {:ok, :off}
+  defp normalize_optional_on_off("on", _field), do: {:ok, :on}
+  defp normalize_optional_on_off("off", _field), do: {:ok, :off}
+  defp normalize_optional_on_off(value, field), do: {:error, {field, value}}
+
+  defp normalize_optional_on_off_auto(nil, _field), do: {:ok, nil}
+  defp normalize_optional_on_off_auto(true, _field), do: {:ok, :on}
+  defp normalize_optional_on_off_auto(false, _field), do: {:ok, :off}
+  defp normalize_optional_on_off_auto(:on, _field), do: {:ok, :on}
+  defp normalize_optional_on_off_auto(:off, _field), do: {:ok, :off}
+  defp normalize_optional_on_off_auto(:auto, _field), do: {:ok, :auto}
+  defp normalize_optional_on_off_auto("on", _field), do: {:ok, :on}
+  defp normalize_optional_on_off_auto("off", _field), do: {:ok, :off}
+  defp normalize_optional_on_off_auto("auto", _field), do: {:ok, :auto}
+  defp normalize_optional_on_off_auto(value, field), do: {:error, {field, value}}
 
   defp normalize_string_list(value, _field) when value == [], do: {:ok, []}
 

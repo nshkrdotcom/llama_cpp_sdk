@@ -24,6 +24,18 @@ The first release normalizes these fields:
 - `threads_batch`
 - `parallel`
 - `flash_attn`
+- `cache_type_k` (`--cache-type-k`)
+- `cache_type_v` (`--cache-type-v`)
+- `jinja` (`--jinja`)
+- `fit` (`--fit on|off`)
+- `reasoning` (`--reasoning on|off|auto`)
+- `reasoning_format` (`--reasoning-format`)
+- `reasoning_effort` (`--reasoning-effort`)
+- `reasoning_budget` (`--reasoning-budget`)
+- `context_shift` (`--context-shift` / `--no-context-shift`)
+- `metrics` (`--metrics`)
+- `props` (`--props`)
+- `slots` (`--slots`)
 - `embeddings`
 - `api_key`
 - `api_key_file`

@@ -52,6 +52,9 @@ This package sits between the two:
 - it decides when the service is truly ready
 - it decides how health should be interpreted
 - it exposes honest backend capabilities northbound
+- it optionally provides `LlamaCppSdk.Client` for direct, cross-platform
+  client-only HTTP/SSE access to an already-running `llama-server` without
+  coupling inference payload parsing into `self_hosted_inference_core`
 
 ## Current Topology
 

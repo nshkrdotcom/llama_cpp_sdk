@@ -18,7 +18,7 @@ This package does not trust process spawn alone as readiness.
 
 After publication, health is polled continuously:
 
-- `200` on `/health` is treated as healthy unless the body says `degraded`
+- `200` on `/health` is treated as healthy unless the body says `degraded` or `loading`
 - `502`, `503`, and `504` are treated as degraded
 - `/health` fallback to `/v1/models` keeps the first release honest when only
   the OpenAI-compatible surface is present

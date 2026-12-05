@@ -198,4 +198,45 @@ defmodule LlamaCppSdk.BootSpecTest do
     assert {:error, {:pooling, "nearest"}} =
              BootSpec.new(model: "/models/demo.gguf", pooling: "nearest")
   end
+
+  test "renders modern llama.cpp b13023 KV-cache, jinja, fit, reasoning, and diagnostic flags" do
+    spec =
+      BootSpec.new!(
+        model: "/models/qwen.gguf",
+        alias: "qwen",
+        ctx_size: 8_192,
+        gpu_layers: 99,
+        cache_type_k: "q8_0",
+        cache_type_v: "q8_0",
+        jinja: true,
+        fit: :on,
+        reasoning: :auto,
+        reasoning_format: "deepseek",
+        reasoning_effort: "medium",
+        reasoning_budget: 2_048,
+        context_shift: false,
+        metrics: true,
+        props: true,
+        slots: true
+      )
+
+    args = CommandBuilder.args(spec)
+
+    assert "--cache-type-k" in args
+    assert "q8_0" in args
+    assert "--cache-type-v" in args
+    assert "--jinja" in args
+    assert "--fit" in args
+    assert "--reasoning" in args
+    assert "--reasoning-format" in args
+    assert "deepseek" in args
+    assert "--reasoning-effort" in args
+    assert "medium" in args
+    assert "--reasoning-budget" in args
+    assert "2048" in args
+    assert "--no-context-shift" in args
+    assert "--metrics" in args
+    assert "--props" in args
+    assert "--slots" in args
+  end
 end

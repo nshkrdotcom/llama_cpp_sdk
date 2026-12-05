@@ -1,14 +1,32 @@
 defmodule LlamaCppSdk do
   @moduledoc """
-  `llama.cpp` backend package for `self_hosted_inference_core`.
+  `llama.cpp` SDK and `self_hosted_inference_core` backend package.
 
-  This package normalizes `llama-server` boot specs, renders launch flags,
-  probes readiness and health, and publishes OpenAI-compatible endpoint
-  descriptors through the self-hosted runtime kernel.
+  `LlamaCppSdk` supports two complementary modes targeting `llama-server`
+  (`llama.cpp` `b13023`):
+
+  1. **Client-only HTTP / SSE mode (`LlamaCppSdk.Client`)** — Connect directly
+     to an already-running `llama-server` (or `llama-server.exe` on Windows)
+     for `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
+     `/v1/models`, `/v1/responses`, `/v1/messages`, `/health`, `/props`,
+     `/slots`, `/completion`, `/infill`, `/tokenize`, `/detokenize`,
+     `/apply-template`, `/reranking`, JSON schema / GBNF grammar output, and
+     loopback locality checks (`local?/1`, `locality/1`) without spawning OS
+     subprocesses.
+  2. **Managed backend mode (`self_hosted_inference_core`)** — Normalize
+     `llama-server` boot specs, render launch flags, probe readiness and health,
+     and publish OpenAI-compatible `EndpointDescriptor` values through the
+     self-hosted runtime kernel.
   """
 
-  alias LlamaCppSdk.{Backend, BootSpec}
-  alias SelfHostedInferenceCore.{BackendManifest, ConsumerManifest, InstanceSpec}
+  alias LlamaCppSdk.{Backend, BootSpec, Client}
+
+  alias SelfHostedInferenceCore.{
+    BackendManifest,
+    ConsumerManifest,
+    EndpointDescriptor,
+    InstanceSpec
+  }
 
   @type metadata :: %{
           app: atom(),
@@ -46,10 +64,40 @@ defmodule LlamaCppSdk do
   @spec version() :: String.t()
   def version do
     case Application.spec(:llama_cpp_sdk, :vsn) do
-      nil -> "0.1.0"
+      nil -> "0.2.0"
       version -> to_string(version)
     end
   end
+
+  @doc """
+  Creates a standalone HTTP/SSE client for an already-running `llama-server`.
+
+  See `LlamaCppSdk.Client.new/1` for accepted target types and options.
+  """
+  @spec client(Client.init_target()) :: Client.t()
+  def client(target \\ []), do: Client.new(target)
+
+  @doc """
+  Returns the normalized server root URL (without trailing `/v1`), or `nil` if invalid.
+  """
+  @spec base_url(Client.t() | BootSpec.t() | EndpointDescriptor.t() | String.t() | URI.t()) ::
+          String.t() | nil
+  def base_url(target), do: Client.base_url(target)
+
+  @doc """
+  Returns `true` if the target resolves to a loopback address (`localhost`,
+  `127.0.0.0/8`, or `::1`), and `false` otherwise.
+  """
+  @spec local?(Client.t() | BootSpec.t() | EndpointDescriptor.t() | String.t() | URI.t()) ::
+          boolean()
+  def local?(target), do: Client.local?(target)
+
+  @doc """
+  Returns `:local` for loopback endpoints and `:remote` otherwise.
+  """
+  @spec locality(Client.t() | BootSpec.t() | EndpointDescriptor.t() | String.t() | URI.t()) ::
+          :local | :remote
+  def locality(target), do: Client.locality(target)
 
   @doc """
   Registers the `llama.cpp` backend with `self_hosted_inference_core`.

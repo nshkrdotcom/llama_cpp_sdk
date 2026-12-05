@@ -103,7 +103,7 @@ defmodule LlamaCppSdk.Probes do
       String.contains?(body, "unavailable") ->
         :unavailable
 
-      String.contains?(body, "degraded") ->
+      String.contains?(body, "degraded") or String.contains?(body, "loading") ->
         :degraded
 
       true ->

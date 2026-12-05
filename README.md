@@ -16,27 +16,38 @@
 
 # LlamaCppSdk
 
-`llama_cpp_sdk` is the first concrete backend package for the self-hosted
-inference stack:
+`llama_cpp_sdk` is the Elixir SDK and concrete backend package for `llama.cpp`
+(`llama-server` `b13023`) inside the self-hosted inference stack:
 
 ```text
 execution_plane
   -> self_hosted_inference_core
   -> llama_cpp_sdk
-  -> req_llm through published EndpointDescriptor values
+  -> req_llm / LlamaCppSdk.Client through published EndpointDescriptor values
 ```
 
-It owns the `llama-server` specifics that do not belong in the shared kernel:
+It supports two complementary workflows:
 
-- boot-spec normalization
-- `llama-server` flag rendering
-- readiness and health probes
-- stop semantics for a spawned service
-- backend manifest publication
-- OpenAI-compatible endpoint descriptor production
+1. **Client-only HTTP / SSE mode (`LlamaCppSdk.Client`)** — Connect directly to
+   an already-running `llama-server` (Linux, macOS, or Windows `llama-server.exe`)
+   without spawning OS subprocesses. Covers `/v1/chat/completions` (streaming
+   and non-streaming, tool calls, JSON schema `response_format`, GBNF `grammar`,
+   reasoning controls), `/v1/completions`, `/v1/embeddings`, `/v1/models`,
+   `/v1/responses`, `/v1/messages`, `/health`, `/props`, `/slots`, `/completion`,
+   `/infill`, `/tokenize`, `/detokenize`, `/apply-template`, `/reranking`, and
+   loopback locality inspection (`LlamaCppSdk.local?/1`, `LlamaCppSdk.locality/1`).
+2. **Managed backend mode (`self_hosted_inference_core`)** — Owns the
+   `llama-server` specifics that do not belong in the shared kernel:
+   - boot-spec normalization (including KV-cache quant, `--jinja`, `--fit`, and reasoning flags)
+   - `llama-server` flag rendering
+   - readiness and health probes
+   - stop semantics for a spawned service
+   - backend manifest publication
+   - OpenAI-compatible endpoint descriptor production
 
-It does not parse OpenAI payloads, token streams, or inference responses.
-Those stay northbound in `req_llm` and the calling control plane.
+The managed kernel backend itself does not parse OpenAI payloads, token streams,
+or inference responses — those stay cleanly separated in `LlamaCppSdk.Client` or
+northbound in `req_llm` and the calling control plane.
 
 The phase-1 proof fixture also serves `/v1/chat/completions` with both standard
 JSON and SSE streaming responses so the published endpoint contract can be
@@ -61,7 +72,7 @@ Add the package to your dependency list:
 ```elixir
 def deps do
   [
-    {:llama_cpp_sdk, "~> 0.1.0"}
+    {:llama_cpp_sdk, "~> 0.2.0"}
   ]
 end
 ```
@@ -70,6 +81,26 @@ end
 `execution_plane` substrate beneath it.
 
 ## Quick Start
+
+### Client-Only Mode (Connect to a Running `llama-server` / `llama-server.exe`)
+
+```elixir
+client = LlamaCppSdk.client("http://127.0.0.1:8080")
+true = LlamaCppSdk.local?(client)
+true = LlamaCppSdk.Client.ready?(client)
+
+{:ok, response} =
+  LlamaCppSdk.Client.chat(client, %{
+    model: "qwen3-14b",
+    messages: [%{role: "user", content: "Hello from Elixir!"}]
+  })
+```
+
+See [`guides/http_client.md`](guides/http_client.md) for streaming SSE, JSON
+Schema `response_format`, GBNF `grammar`, native endpoints, and Windows/Linux
+`llama-server` setup.
+
+### Managed Backend Mode (`self_hosted_inference_core`)
 
 Resolve a spawned endpoint through the shared kernel:
 
@@ -138,6 +169,18 @@ The first release supports normalized fields for the installed
 - `threads_batch`
 - `parallel`
 - `flash_attn`
+- `cache_type_k`
+- `cache_type_v`
+- `jinja`
+- `fit`
+- `reasoning`
+- `reasoning_format`
+- `reasoning_effort`
+- `reasoning_budget`
+- `context_shift`
+- `metrics`
+- `props`
+- `slots`
 - `embeddings`
 - `api_key`
 - `api_key_file`
@@ -194,7 +237,9 @@ service-runtime lease or attachability semantics that belong in
 
 ## Examples And Guides
 
+- [`guides/http_client.md`](guides/http_client.md)
 - [`guides/architecture.md`](guides/architecture.md)
+- [`guides/boot_spec.md`](guides/boot_spec.md)
 - [`guides/readiness_and_health.md`](guides/readiness_and_health.md)
 - [`guides/integration_with_self_hosted_inference_core.md`](guides/integration_with_self_hosted_inference_core.md)
 - [`examples/README.md`](examples/README.md)
