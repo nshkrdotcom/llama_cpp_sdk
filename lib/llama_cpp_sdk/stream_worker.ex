@@ -73,14 +73,26 @@ defmodule LlamaCppSdk.StreamWorker do
   end
 
   defp build_stream(worker_pid, stream_ref, receive_timeout) do
+    claimed = :atomics.new(1, signed: false)
+
     Stream.resource(
-      fn -> attach_consumer(worker_pid, stream_ref, receive_timeout) end,
+      fn -> attach_consumer(worker_pid, stream_ref, receive_timeout, claimed) end,
       fn state -> next_event(state, receive_timeout) end,
       fn state -> close_consumer(state) end
     )
   end
 
-  defp attach_consumer(worker_pid, stream_ref, receive_timeout) do
+  defp attach_consumer(worker_pid, stream_ref, receive_timeout, claimed) do
+    case :atomics.compare_exchange(claimed, 1, 0, 1) do
+      :ok ->
+        do_attach_consumer(worker_pid, stream_ref, receive_timeout)
+
+      _already_claimed ->
+        raise stream_attach_error(:already_attached)
+    end
+  end
+
+  defp do_attach_consumer(worker_pid, stream_ref, receive_timeout) do
     mon_ref = Process.monitor(worker_pid)
     attach_ref = make_ref()
     send(worker_pid, {stream_ref, {:attach, self(), attach_ref}})
@@ -97,8 +109,7 @@ defmodule LlamaCppSdk.StreamWorker do
         raise stream_attach_error(reason)
     after
       receive_timeout ->
-        stop_worker(worker_pid, mon_ref)
-        flush_messages(stream_ref)
+        Process.demonitor(mon_ref, [:flush])
 
         raise Error.exception(
                 type: :stream,
@@ -118,6 +129,9 @@ defmodule LlamaCppSdk.StreamWorker do
     receive do
       {^stream_ref, {:event, event}} ->
         {[event], state}
+
+      {^stream_ref, {:terminal_event, event}} ->
+        {[event], {worker_pid, stream_ref, mon_ref, :closed}}
 
       {^stream_ref, :eof} ->
         {:halt, {worker_pid, stream_ref, mon_ref, :closed}}
@@ -340,10 +354,12 @@ defmodule LlamaCppSdk.StreamWorker do
 
   defp handle_parsed_event({:data, payload}) do
     state = get_state()
-    deliver({:event, payload})
 
     if terminal_event?(state.config.contract, payload) do
-      put_state(%{get_state() | completed?: true})
+      deliver({:terminal_event, payload})
+      put_state(%{get_state() | completed?: true, halted?: true})
+    else
+      deliver({:event, payload})
     end
   end
 

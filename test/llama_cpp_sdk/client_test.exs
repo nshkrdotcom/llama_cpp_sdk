@@ -582,6 +582,163 @@ defmodule LlamaCppSdk.ClientTest do
       assert err.type == :stream
       assert Exception.message(err) =~ "resp failed"
     end
+
+    test "second consumer cannot terminate an active stream while server pauses between frames" do
+      parent = self()
+
+      {port, server_pid} =
+        start_chunked_sse_server(fn sock ->
+          send_chunk(sock, ~s(data: {"choices":[{"delta":{"content":"part-1"}}]}\n\n))
+          send(parent, :chunk_1_sent)
+
+          receive do
+            :send_chunk_2 ->
+              send_chunk(
+                sock,
+                ~s(data: {"choices":[{"delta":{"content":"part-2"}}]}\n\ndata: [DONE]\n\n)
+              )
+
+              send_chunk_eof(sock)
+          after
+            5_000 -> :ok
+          end
+        end)
+
+      on_exit(fn -> Process.exit(server_pid, :kill) end)
+
+      client = Client.new(base_url: "http://127.0.0.1:#{port}", receive_timeout: 2_000)
+
+      assert {:ok, stream} =
+               Client.chat(client, %{
+                 model: "qwen",
+                 messages: [%{role: "user", content: "hi"}],
+                 stream: true
+               })
+
+      assert_receive :chunk_1_sent, 2_000
+
+      consumer_a =
+        Task.async(fn ->
+          Enum.map(stream, fn event ->
+            content = get_in(event, ["choices", Access.at(0), "delta", "content"])
+            if content == "part-1", do: send(parent, :consumer_a_got_part_1)
+            content
+          end)
+        end)
+
+      assert_receive :consumer_a_got_part_1, 2_000
+
+      # Worker is now blocked in HTTP read waiting for chunk 2.
+      # A second consumer trying to attach must fail immediately without affecting consumer A.
+      err = assert_raise Error, fn -> Enum.to_list(stream) end
+      assert err.type == :stream
+      assert err.reason == :already_attached
+
+      send(server_pid, :send_chunk_2)
+      assert ["part-1", "part-2"] = Task.await(consumer_a, 2_000)
+    end
+
+    test "terminal frame routes finish immediately even when server holds response body open" do
+      cases = [
+        {:messages, %{model: "qwen", max_tokens: 16, messages: [], stream: true},
+         "event: content_block_delta\n" <>
+           ~s(data: {"type":"content_block_delta","delta":{"text":"hi"}}\n\n) <>
+           "event: message_stop\n" <>
+           ~s(data: {"type":"message_stop"}\n\n), "message_stop"},
+        {:responses, %{model: "qwen", input: "hi", stream: true},
+         "event: response.completed\n" <>
+           ~s(data: {"type":"response.completed","response":{"id":"r1","status":"completed"}}\n\n),
+         "response.completed"},
+        {:responses, %{model: "qwen", input: "hi", stream: true},
+         "event: response.incomplete\n" <>
+           ~s(data: {"type":"response.incomplete","response":{"id":"r2","status":"incomplete"}}\n\n),
+         "response.incomplete"},
+        {:completion, %{prompt: "hi", stream: true},
+         ~s(data: {"content":"hel","stop":false}\n\n) <>
+           ~s(data: {"content":"lo","stop":true}\n\n), true},
+        {:infill, %{input_prefix: "a", input_suffix: "b", stream: true},
+         ~s(data: {"content":"ok","stop":true}\n\n), true}
+      ]
+
+      for {fun, params, payload, expected_terminal} <- cases do
+        {port, server_pid} =
+          start_chunked_sse_server(fn sock ->
+            send_chunk(sock, payload)
+
+            # Deliberately keep the HTTP response body open with no EOF chunk.
+            receive do
+              :close -> :ok
+            after
+              5_000 -> :ok
+            end
+          end)
+
+        try do
+          client = Client.new(base_url: "http://127.0.0.1:#{port}", receive_timeout: 500)
+          assert {:ok, stream} = apply(Client, fun, [client, params])
+
+          events = Enum.to_list(stream)
+          last = List.last(events)
+
+          if is_boolean(expected_terminal) do
+            assert last["stop"] == expected_terminal
+          else
+            assert last["type"] == expected_terminal
+          end
+        after
+          send(server_pid, :close)
+        end
+      end
+    end
+  end
+
+  defp start_chunked_sse_server(handler) do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true])
+    {:ok, port} = :inet.port(listen)
+
+    pid =
+      spawn(fn ->
+        case :gen_tcp.accept(listen, 5_000) do
+          {:ok, sock} ->
+            drain_http_request(sock, "")
+
+            :ok =
+              :gen_tcp.send(
+                sock,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"
+              )
+
+            handler.(sock)
+            :gen_tcp.close(sock)
+
+          _ ->
+            :ok
+        end
+
+        :gen_tcp.close(listen)
+      end)
+
+    {port, pid}
+  end
+
+  defp drain_http_request(sock, buffer) do
+    if String.contains?(buffer, "\r\n\r\n") do
+      :ok
+    else
+      case :gen_tcp.recv(sock, 0, 2_000) do
+        {:ok, data} -> drain_http_request(sock, buffer <> data)
+        _ -> :ok
+      end
+    end
+  end
+
+  defp send_chunk(sock, data) do
+    hex = Integer.to_string(byte_size(data), 16)
+    :ok = :gen_tcp.send(sock, hex <> "\r\n" <> data <> "\r\n")
+  end
+
+  defp send_chunk_eof(sock) do
+    :ok = :gen_tcp.send(sock, "0\r\n\r\n")
   end
 
   defp sse_plug(sse) do
