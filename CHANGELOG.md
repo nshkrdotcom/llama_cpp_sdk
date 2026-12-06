@@ -13,7 +13,11 @@ Versioning.
   `LlamaCppSdk.Error`, and top-level `LlamaCppSdk.client/1`) targeting `llama.cpp`
   `b13023` in client-only mode (Linux, macOS, and Windows `llama-server.exe`
   without subprocess spawning).
-- Full server endpoint coverage: `/v1/chat/completions` (non-streaming + SSE
+- Demand-driven SSE streams support one consumer, including a consumer in a
+  different process from the opener. Streams expire if no consumer attaches.
+  Streaming routes enforce their terminal markers and surface premature EOF
+  and provider failures as stream errors.
+- HTTP endpoint coverage: `/v1/chat/completions` (non-streaming + SSE
   streaming, tool calls, `response_format` JSON schema via `json_schema_format/3`,
   GBNF `grammar`, reasoning controls), `/v1/completions`, `/v1/embeddings`,
   `/v1/models`, `/v1/responses`, `/v1/messages`, `/v1/messages/count_tokens`,
@@ -40,8 +44,12 @@ Versioning.
 - Verified cleanly on Elixir 1.20 / OTP 29 (removing redundant boolean clause in
   `LlamaCppSdk.BootSpec` and handling both `ExecutionPlane.ProcessExit` and
   `ExternalRuntimeTransport.ProcessExit` in the backend runtime).
+- Clarified that locality describes the configured HTTP endpoint, including
+  when a loopback endpoint is a forwarding proxy.
 - Classified `"loading"` health bodies in readiness/health probes as `:degraded`.
 
 ## [0.1.0] - 2026-04-06
 
 - Initial Release
+
+[0.2.0]: https://github.com/nshkrdotcom/llama_cpp_sdk/releases/tag/v0.2.0
