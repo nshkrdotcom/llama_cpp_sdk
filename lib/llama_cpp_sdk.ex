@@ -85,15 +85,18 @@ defmodule LlamaCppSdk do
   def base_url(target), do: Client.base_url(target)
 
   @doc """
-  Returns `true` if the target resolves to a loopback address (`localhost`,
-  `127.0.0.0/8`, or `::1`), and `false` otherwise.
+  Returns `true` if the target is configured to reach a loopback HTTP endpoint
+  (`localhost`, `127.0.0.0/8`, or `::1`), and `false` otherwise.
+
+  This classifies the configured HTTP destination only; it does not inspect
+  whether a local reverse proxy or tunnel forwards requests remotely.
   """
   @spec local?(Client.t() | BootSpec.t() | EndpointDescriptor.t() | String.t() | URI.t()) ::
           boolean()
   def local?(target), do: Client.local?(target)
 
   @doc """
-  Returns `:local` for loopback endpoints and `:remote` otherwise.
+  Returns `:local` for loopback-configured endpoints and `:remote` otherwise.
   """
   @spec locality(Client.t() | BootSpec.t() | EndpointDescriptor.t() | String.t() | URI.t()) ::
           :local | :remote

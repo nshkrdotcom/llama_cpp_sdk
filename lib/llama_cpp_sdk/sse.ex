@@ -78,24 +78,58 @@ defmodule LlamaCppSdk.SSE do
 
   defp decode_payload(payload, event_name) do
     case Jason.decode(payload) do
-      {:ok, %{"error" => _} = error_body} ->
-        {:error, Error.exception(type: :stream, body: error_body, reason: error_body["error"])}
-
       {:ok, decoded} when is_map(decoded) ->
-        decoded =
-          if is_binary(event_name) and event_name != "" and not Map.has_key?(decoded, "event") do
-            Map.put(decoded, "event", event_name)
-          else
-            decoded
-          end
+        classify_decoded_map(decoded, event_name)
 
-        {:data, decoded}
+      {:ok, other} when event_name == "error" ->
+        {:error, Error.exception(type: :stream, body: other, reason: other)}
 
       {:ok, other} ->
         {:data, %{"data" => other}}
+
+      {:error, _reason} when event_name == "error" ->
+        {:error, Error.exception(type: :stream, body: payload, reason: payload)}
 
       {:error, reason} ->
         {:error, Error.decode(reason, payload)}
     end
   end
+
+  defp classify_decoded_map(%{"error" => error_reason} = decoded, _event_name) do
+    {:error, Error.exception(type: :stream, body: decoded, reason: error_reason)}
+  end
+
+  defp classify_decoded_map(decoded, "error") do
+    {:error, Error.exception(type: :stream, body: decoded, reason: decoded)}
+  end
+
+  defp classify_decoded_map(%{"type" => "error"} = decoded, _event_name) do
+    {:error, Error.exception(type: :stream, body: decoded, reason: decoded)}
+  end
+
+  defp classify_decoded_map(decoded, "response.failed") do
+    reason = extract_response_error(decoded)
+    {:error, Error.exception(type: :stream, body: decoded, reason: reason)}
+  end
+
+  defp classify_decoded_map(%{"type" => "response.failed"} = decoded, _event_name) do
+    reason = extract_response_error(decoded)
+    {:error, Error.exception(type: :stream, body: decoded, reason: reason)}
+  end
+
+  defp classify_decoded_map(decoded, event_name) do
+    enriched =
+      if is_binary(event_name) and event_name != "" and not Map.has_key?(decoded, "event") do
+        Map.put(decoded, "event", event_name)
+      else
+        decoded
+      end
+
+    {:data, enriched}
+  end
+
+  defp extract_response_error(%{"response" => %{"error" => error}}) when not is_nil(error),
+    do: error
+
+  defp extract_response_error(decoded), do: decoded
 end

@@ -26,9 +26,29 @@ defmodule LlamaCppSdk.SSETest do
     assert {:data, %{"event" => "content_block_delta", "delta" => %{"text" => "hi"}}} = event
   end
 
-  test "surfaces inline error frames and malformed JSON" do
-    assert {[{:error, %Error{type: :stream}}], ""} =
+  test "surfaces inline error frames, Anthropic/Responses failure events, and malformed JSON" do
+    assert {[{:error, %Error{type: :stream} = oai_err}], ""} =
              SSE.parse_chunk("", "data: {\"error\":{\"message\":\"context exceeded\"}}\n\n")
+
+    assert Exception.message(oai_err) =~ "context exceeded"
+
+    anthropic_err_sse =
+      "event: error\n" <>
+        ~s(data: {"code":500,"message":"slot failed","type":"server_error"}\n\n)
+
+    assert {[{:error, %Error{type: :stream} = anthropic_err}], ""} =
+             SSE.parse_chunk("", anthropic_err_sse)
+
+    assert Exception.message(anthropic_err) =~ "slot failed"
+
+    responses_failed_sse =
+      "event: response.failed\n" <>
+        ~s(data: {"type":"response.failed","response":{"error":{"message":"generation failed"}}}\n\n)
+
+    assert {[{:error, %Error{type: :stream} = resp_err}], ""} =
+             SSE.parse_chunk("", responses_failed_sse)
+
+    assert Exception.message(resp_err) =~ "generation failed"
 
     assert {[{:error, %Error{type: :decode}}], ""} =
              SSE.parse_chunk("", "data: {not-json\n\n")

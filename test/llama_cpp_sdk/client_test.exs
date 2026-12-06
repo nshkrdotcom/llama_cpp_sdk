@@ -305,6 +305,293 @@ defmodule LlamaCppSdk.ClientTest do
     end
   end
 
+  describe "SSE stream ownership, cleanup, and route completion contracts" do
+    test "supports opening in one process and enumerating in another without leaking to opener" do
+      sse =
+        ~s(data: {"id":"c1","choices":[{"delta":{"content":"cross"}}]}\n\n) <>
+          ~s(data: {"id":"c1","choices":[{"delta":{"content":"-process"}}]}\n\n) <>
+          "data: [DONE]\n\n"
+
+      client = Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(sse))
+
+      assert {:ok, stream} =
+               Client.chat(client, %{
+                 model: "qwen",
+                 messages: [%{role: "user", content: "hi"}],
+                 stream: true
+               })
+
+      events =
+        Task.async(fn -> Enum.to_list(stream) end)
+        |> Task.await(5_000)
+
+      assert Enum.map_join(events, &get_in(&1, ["choices", Access.at(0), "delta", "content"])) ==
+               "cross-process"
+
+      assert {:messages, []} = Process.info(self(), :messages)
+    end
+
+    test "early halt shuts down worker and flushes consumer mailbox cleanly" do
+      frames =
+        Enum.map_join(1..20, fn idx ->
+          ~s(data: {"id":"c1","choices":[{"delta":{"content":"chunk-#{idx}"}}]}\n\n)
+        end) <> "data: [DONE]\n\n"
+
+      client = Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(frames))
+
+      assert {:ok, stream} =
+               Client.chat(client, %{
+                 model: "qwen",
+                 messages: [%{role: "user", content: "hi"}],
+                 stream: true
+               })
+
+      taken = Enum.take(stream, 2)
+      assert length(taken) == 2
+
+      assert {:messages, []} = Process.info(self(), :messages)
+
+      # Second enumeration fails cleanly instead of hanging because worker shut down
+      assert_raise Error, fn ->
+        Enum.to_list(stream)
+      end
+    end
+
+    test "expires unconsumed stream after stream_attach_timeout so worker is not stranded" do
+      sse =
+        ~s(data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n) <>
+          "data: [DONE]\n\n"
+
+      client =
+        Client.new(
+          base_url: "http://127.0.0.1:8080",
+          stream_attach_timeout: 40,
+          plug: sse_plug(sse)
+        )
+
+      assert {:ok, stream} =
+               Client.chat(client, %{
+                 model: "qwen",
+                 messages: [%{role: "user", content: "hi"}],
+                 stream: true
+               })
+
+      Process.sleep(100)
+
+      error =
+        assert_raise Error, fn ->
+          Enum.to_list(stream)
+        end
+
+      assert error.type == :stream
+      assert error.reason in [:attach_timeout, :stream_closed]
+    end
+
+    test "rejects concurrent second consumer when stream is already attached" do
+      sse =
+        ~s(data: {"id":"c1","choices":[{"delta":{"content":"one"}}]}\n\n) <>
+          ~s(data: {"id":"c1","choices":[{"delta":{"content":"two"}}]}\n\n) <>
+          "data: [DONE]\n\n"
+
+      client = Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(sse))
+
+      assert {:ok, stream} =
+               Client.chat(client, %{
+                 model: "qwen",
+                 messages: [%{role: "user", content: "hi"}],
+                 stream: true
+               })
+
+      parent = self()
+
+      first =
+        Task.async(fn ->
+          Enum.map(stream, fn event ->
+            send(parent, :first_attached)
+
+            receive do
+              :release_first -> event
+            end
+          end)
+        end)
+
+      assert_receive :first_attached, 2_000
+
+      error =
+        assert_raise Error, fn ->
+          Enum.to_list(stream)
+        end
+
+      assert error.type == :stream
+      assert error.reason == :already_attached
+
+      send(first.pid, :release_first)
+      send(first.pid, :release_first)
+      assert length(Task.await(first, 2_000)) == 2
+    end
+
+    test "completes cleanly for every route family when its terminal marker is present" do
+      completions_sse =
+        ~s(data: {"choices":[{"text":"ok"}]}\n\n) <>
+          "data: [DONE]\n\n"
+
+      anthropic_sse =
+        "event: content_block_delta\n" <>
+          ~s(data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n) <>
+          "event: message_stop\n" <>
+          ~s(data: {"type":"message_stop"}\n\n)
+
+      responses_completed_sse =
+        "event: response.output_text.delta\n" <>
+          ~s(data: {"type":"response.output_text.delta","delta":"hi"}\n\n) <>
+          "event: response.completed\n" <>
+          ~s(data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}\n\n)
+
+      responses_incomplete_sse =
+        "event: response.incomplete\n" <>
+          ~s(data: {"type":"response.incomplete","response":{"id":"resp_2","status":"incomplete"}}\n\n)
+
+      native_sse =
+        ~s(data: {"content":"hel","stop":false}\n\n) <>
+          ~s(data: {"content":"lo","stop":true}\n\n)
+
+      {:ok, stream} =
+        Client.completions(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(completions_sse)),
+          %{model: "qwen", prompt: "hi", stream: true}
+        )
+
+      assert [%{"choices" => [%{"text" => "ok"}]}] = Enum.to_list(stream)
+
+      {:ok, stream} =
+        Client.messages(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(anthropic_sse)),
+          %{model: "qwen", max_tokens: 16, messages: [], stream: true}
+        )
+
+      events = Enum.to_list(stream)
+      assert List.last(events)["type"] == "message_stop"
+
+      {:ok, stream} =
+        Client.responses(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(responses_completed_sse)),
+          %{model: "qwen", input: "hi", stream: true}
+        )
+
+      events = Enum.to_list(stream)
+      assert List.last(events)["type"] == "response.completed"
+
+      {:ok, stream} =
+        Client.responses(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(responses_incomplete_sse)),
+          %{model: "qwen", input: "hi", stream: true}
+        )
+
+      assert [%{"type" => "response.incomplete"}] = Enum.to_list(stream)
+
+      {:ok, stream} =
+        Client.completion(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(native_sse)),
+          %{prompt: "hi", stream: true}
+        )
+
+      assert [%{"stop" => false}, %{"stop" => true}] = Enum.to_list(stream)
+
+      {:ok, stream} =
+        Client.infill(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(native_sse)),
+          %{input_prefix: "def ", input_suffix: "\nend", stream: true}
+        )
+
+      assert [%{"stop" => false}, %{"stop" => true}] = Enum.to_list(stream)
+    end
+
+    test "raises stream error on truncated EOF without terminal marker across all route families" do
+      truncated_cases = [
+        {:chat, %{model: "qwen", messages: [%{role: "user", content: "hi"}], stream: true},
+         ~s(data: {"choices":[{"delta":{"content":"partial"}}]}\n\n)},
+        {:completions, %{model: "qwen", prompt: "hi", stream: true},
+         ~s(data: {"choices":[{"text":"partial"}]}\n\n)},
+        {:messages, %{model: "qwen", max_tokens: 16, messages: [], stream: true},
+         "event: content_block_delta\n" <>
+           ~s(data: {"type":"content_block_delta","delta":{"text":"partial"}}\n\n)},
+        {:responses, %{model: "qwen", input: "hi", stream: true},
+         "event: response.output_text.delta\n" <>
+           ~s(data: {"type":"response.output_text.delta","delta":"partial"}\n\n)},
+        {:completion, %{prompt: "hi", stream: true},
+         ~s(data: {"content":"partial","stop":false}\n\n)},
+        {:infill, %{input_prefix: "a", input_suffix: "b", stream: true},
+         ~s(data: {"content":"partial","stop":false}\n\n)},
+        {:chat, %{model: "qwen", messages: [%{role: "user", content: "hi"}], stream: true}, ""}
+      ]
+
+      for {fun, params, sse} <- truncated_cases do
+        client = Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(sse))
+        assert {:ok, stream} = apply(Client, fun, [client, params])
+
+        error =
+          assert_raise Error, fn ->
+            Enum.to_list(stream)
+          end
+
+        assert error.type == :stream
+        assert error.reason == :incomplete_stream
+      end
+    end
+
+    test "surfaces terminal provider failure events as stream errors" do
+      oai_err_sse =
+        ~s(data: {"choices":[{"delta":{"content":"hi"}}]}\n\n) <>
+          ~s(data: {"error":{"code":500,"message":"slot crashed","type":"server_error"}}\n\n)
+
+      anthropic_err_sse =
+        "event: error\n" <>
+          ~s(data: {"code":500,"message":"anthropic oom","type":"server_error"}\n\n)
+
+      responses_err_sse =
+        "event: response.failed\n" <>
+          ~s(data: {"type":"response.failed","response":{"error":{"message":"resp failed"}}}\n\n)
+
+      {:ok, stream} =
+        Client.chat(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(oai_err_sse)),
+          %{model: "qwen", messages: [], stream: true}
+        )
+
+      err = assert_raise Error, fn -> Enum.to_list(stream) end
+      assert err.type == :stream
+      assert Exception.message(err) =~ "slot crashed"
+
+      {:ok, stream} =
+        Client.messages(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(anthropic_err_sse)),
+          %{model: "qwen", max_tokens: 16, messages: [], stream: true}
+        )
+
+      err = assert_raise Error, fn -> Enum.to_list(stream) end
+      assert err.type == :stream
+      assert Exception.message(err) =~ "anthropic oom"
+
+      {:ok, stream} =
+        Client.responses(
+          Client.new(base_url: "http://127.0.0.1:8080", plug: sse_plug(responses_err_sse)),
+          %{model: "qwen", input: "hi", stream: true}
+        )
+
+      err = assert_raise Error, fn -> Enum.to_list(stream) end
+      assert err.type == :stream
+      assert Exception.message(err) =~ "resp failed"
+    end
+  end
+
+  defp sse_plug(sse) do
+    fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("text/event-stream")
+      |> Plug.Conn.send_resp(200, sse)
+    end
+  end
+
   defp json_resp(conn, status, payload) do
     conn
     |> Plug.Conn.put_resp_content_type("application/json")

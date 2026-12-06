@@ -59,18 +59,27 @@ defmodule LlamaCppSdk.Client do
   decoded SSE event maps.
   """
 
-  alias LlamaCppSdk.{BootSpec, Error, SSE}
+  alias LlamaCppSdk.{BootSpec, Error, StreamWorker}
   alias SelfHostedInferenceCore.EndpointDescriptor
 
   @default_base_url "http://127.0.0.1:8080"
   @default_receive_timeout 120_000
+  @default_stream_attach_timeout 30_000
 
-  defstruct [:req, :base_url, :headers]
+  defstruct [
+    :req,
+    :base_url,
+    :headers,
+    receive_timeout: @default_receive_timeout,
+    stream_attach_timeout: @default_stream_attach_timeout
+  ]
 
   @type t :: %__MODULE__{
           req: Req.Request.t(),
           base_url: String.t(),
-          headers: %{optional(String.t()) => String.t()}
+          headers: %{optional(String.t()) => String.t()},
+          receive_timeout: pos_integer(),
+          stream_attach_timeout: pos_integer()
         }
 
   @type init_target ::
@@ -99,6 +108,9 @@ defmodule LlamaCppSdk.Client do
   - `:api_key` - Optional bearer token sent via `Authorization: Bearer <token>`.
   - `:headers` - Extra request headers as a map or keyword/tuple list.
   - `:receive_timeout` - Receive timeout in milliseconds (default: `120_000`).
+  - `:stream_attach_timeout` - Deadline in milliseconds for a consumer to begin
+    enumerating an opened SSE stream before its background worker shuts down
+    (default: `30_000`).
   - `:plug` - Optional Plug / `Req.Test` adapter for tests.
   - `:req_options` - Additional options forwarded to `Req.new/1`.
   """
@@ -120,7 +132,15 @@ defmodule LlamaCppSdk.Client do
   def new(%Req.Request{} = req) do
     base = extract_req_base_url(req) || @default_base_url
     normalized = normalize_root_url(base)
-    %__MODULE__{req: req, base_url: normalized, headers: %{}}
+    receive_timeout = req.options[:receive_timeout] || @default_receive_timeout
+
+    %__MODULE__{
+      req: req,
+      base_url: normalized,
+      headers: %{},
+      receive_timeout: receive_timeout,
+      stream_attach_timeout: @default_stream_attach_timeout
+    }
   end
 
   def new(opts) when is_list(opts) do
@@ -130,6 +150,10 @@ defmodule LlamaCppSdk.Client do
     user_headers = normalize_headers(Keyword.get(opts, :headers, %{}))
     headers = maybe_put_bearer(user_headers, api_key)
     receive_timeout = Keyword.get(opts, :receive_timeout, @default_receive_timeout)
+
+    stream_attach_timeout =
+      Keyword.get(opts, :stream_attach_timeout, @default_stream_attach_timeout)
+
     req_options = Keyword.get(opts, :req_options, [])
 
     req_opts =
@@ -146,7 +170,9 @@ defmodule LlamaCppSdk.Client do
     %__MODULE__{
       req: Req.new(req_opts),
       base_url: base_url,
-      headers: headers
+      headers: headers,
+      receive_timeout: receive_timeout,
+      stream_attach_timeout: stream_attach_timeout
     }
   end
 
@@ -179,8 +205,12 @@ defmodule LlamaCppSdk.Client do
   def base_url(_), do: nil
 
   @doc """
-  Returns `true` if the client, boot spec, endpoint descriptor, or URL targets a
-  loopback address (`localhost`, `127.0.0.0/8`, or `::1`), and `false` otherwise.
+  Returns `true` if the client, boot spec, endpoint descriptor, or URL is
+  configured to target a loopback HTTP endpoint (`localhost`, `127.0.0.0/8`,
+  or `::1`), and `false` otherwise.
+
+  This inspects the configured HTTP destination only; it does not verify
+  whether a local reverse proxy or tunnel forwards requests to a remote server.
 
   Fails closed (`false`) for invalid or non-HTTP(S) URLs.
   """
@@ -323,7 +353,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec chat_completions(t(), params()) :: stream_or_json_result()
   def chat_completions(%__MODULE__{} = client, params) do
-    post_streamable(client, "/v1/chat/completions", params)
+    post_streamable(client, "/v1/chat/completions", params, :done_sentinel)
   end
 
   @doc """
@@ -337,7 +367,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec completions(t(), params()) :: stream_or_json_result()
   def completions(%__MODULE__{} = client, params) do
-    post_streamable(client, "/v1/completions", params)
+    post_streamable(client, "/v1/completions", params, :done_sentinel)
   end
 
   @doc """
@@ -352,7 +382,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec responses(t(), params()) :: stream_or_json_result()
   def responses(%__MODULE__{} = client, params) do
-    post_streamable(client, "/v1/responses", params)
+    post_streamable(client, "/v1/responses", params, :openai_responses)
   end
 
   @doc """
@@ -360,7 +390,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec messages(t(), params()) :: stream_or_json_result()
   def messages(%__MODULE__{} = client, params) do
-    post_streamable(client, "/v1/messages", params)
+    post_streamable(client, "/v1/messages", params, :anthropic_message_stop)
   end
 
   @doc """
@@ -381,7 +411,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec completion(t(), params()) :: stream_or_json_result()
   def completion(%__MODULE__{} = client, params) do
-    post_streamable(client, "/completion", params)
+    post_streamable(client, "/completion", params, :native_stop)
   end
 
   @doc """
@@ -389,7 +419,7 @@ defmodule LlamaCppSdk.Client do
   """
   @spec infill(t(), params()) :: stream_or_json_result()
   def infill(%__MODULE__{} = client, params) do
-    post_streamable(client, "/infill", params)
+    post_streamable(client, "/infill", params, :native_stop)
   end
 
   @doc """
@@ -446,145 +476,37 @@ defmodule LlamaCppSdk.Client do
     end
   end
 
-  defp post_streamable(%__MODULE__{} = client, path, params) do
+  defp post_streamable(%__MODULE__{} = client, path, params, contract) do
     with {:ok, payload} <- normalize_params(params) do
       if stream_requested?(payload) do
-        post_sse_stream(client, path, payload)
+        post_sse_stream(client, path, payload, contract)
       else
         post_json(client, path, payload)
       end
     end
   end
 
-  defp post_sse_stream(%__MODULE__{req: req, base_url: base_url}, path, payload) do
+  defp post_sse_stream(
+         %__MODULE__{
+           req: req,
+           base_url: base_url,
+           receive_timeout: receive_timeout,
+           stream_attach_timeout: attach_timeout
+         },
+         path,
+         payload,
+         contract
+       ) do
     with {:ok, url} <- build_url(base_url, path),
          {:ok, body} <- encode_json(payload) do
-      parent = self()
-      ref = make_ref()
-
-      {:ok, pid} =
-        Task.start(fn ->
-          run_sse_worker(req, url, body, parent, ref)
-        end)
-
-      monitor_ref = Process.monitor(pid)
-
-      receive do
-        {^ref, :ready} ->
-          stream = build_sse_stream(pid, ref, monitor_ref)
-          {:ok, stream}
-
-        {^ref, {:error, %Error{} = error}} ->
-          Process.demonitor(monitor_ref, [:flush])
-          {:error, error}
-
-        {:DOWN, ^monitor_ref, :process, ^pid, reason} ->
-          {:error, Error.connection(reason)}
-      end
-    end
-  end
-
-  defp run_sse_worker(req, url, body, parent, ref) do
-    state_agent = :erlang.put(:sse_state, %{notified?: false, buffer: "", error_body: ""})
-    _ = state_agent
-
-    result =
-      execute_request(req,
-        method: :post,
-        url: url,
-        body: body,
-        headers: [
-          {"content-type", "application/json"},
-          {"accept", "text/event-stream"}
-        ],
-        decode_body: false,
-        into: fn {:data, chunk}, {req_acc, resp_acc} ->
-          handle_sse_chunk(chunk, resp_acc.status, parent, ref)
-          {:cont, {req_acc, resp_acc}}
-        end
+      StreamWorker.open(req, url, body,
+        contract: contract,
+        receive_timeout: receive_timeout,
+        attach_timeout: attach_timeout,
+        decode_error_body: &decode_maybe_json/1,
+        execute_request: &execute_request/2
       )
-
-    finalize_sse_worker(result, parent, ref)
-  end
-
-  defp handle_sse_chunk(chunk, status, parent, ref) when status in 200..299 do
-    state = :erlang.get(:sse_state)
-
-    if not state.notified? do
-      send(parent, {ref, :ready})
     end
-
-    {events, remaining} = SSE.parse_chunk(state.buffer, chunk)
-    Enum.each(events, &send(parent, {ref, {:event, &1}}))
-    :erlang.put(:sse_state, %{state | notified?: true, buffer: remaining})
-  end
-
-  defp handle_sse_chunk(chunk, _status, _parent, _ref) do
-    state = :erlang.get(:sse_state)
-    :erlang.put(:sse_state, %{state | error_body: state.error_body <> chunk})
-  end
-
-  defp finalize_sse_worker({:ok, %{status: status}}, parent, ref) when status in 200..299 do
-    state = :erlang.get(:sse_state)
-
-    if not state.notified? do
-      send(parent, {ref, :ready})
-    end
-
-    state.buffer
-    |> SSE.flush()
-    |> Enum.each(&send(parent, {ref, {:event, &1}}))
-
-    send(parent, {ref, :eof})
-  end
-
-  defp finalize_sse_worker({:ok, %{status: status, body: body}}, parent, ref) do
-    state = :erlang.get(:sse_state)
-    raw_body = if(state.error_body != "", do: state.error_body, else: body)
-    error = Error.http(status, decode_maybe_json(raw_body))
-    send(parent, {ref, {:error, error}})
-  end
-
-  defp finalize_sse_worker({:error, %Error{} = error}, parent, ref) do
-    send(parent, {ref, {:error, error}})
-  end
-
-  defp build_sse_stream(pid, ref, monitor_ref) do
-    Stream.resource(
-      fn -> {pid, ref, monitor_ref, :open} end,
-      fn
-        {_pid, _ref, _mon, :closed} = state ->
-          {:halt, state}
-
-        {worker_pid, stream_ref, mon_ref, :open} = state ->
-          receive do
-            {^stream_ref, {:event, {:data, event}}} ->
-              {[event], state}
-
-            {^stream_ref, {:event, :done}} ->
-              {:halt, {worker_pid, stream_ref, mon_ref, :closed}}
-
-            {^stream_ref, {:event, {:error, %Error{} = error}}} ->
-              raise error
-
-            {^stream_ref, {:error, %Error{} = error}} ->
-              raise error
-
-            {^stream_ref, :eof} ->
-              {:halt, {worker_pid, stream_ref, mon_ref, :closed}}
-
-            {:DOWN, ^mon_ref, :process, ^worker_pid, :normal} ->
-              {:halt, {worker_pid, stream_ref, mon_ref, :closed}}
-
-            {:DOWN, ^mon_ref, :process, ^worker_pid, reason} ->
-              raise Error.connection(reason)
-          end
-      end,
-      fn {worker_pid, _stream_ref, mon_ref, _status} ->
-        Process.demonitor(mon_ref, [:flush])
-        if Process.alive?(worker_pid), do: Process.exit(worker_pid, :shutdown)
-      end
-    )
   end
 
   defp execute_request(req, opts) do

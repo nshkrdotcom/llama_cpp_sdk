@@ -90,6 +90,11 @@ defmodule LlamaCppSdk.Error do
     "llama-server response decode error: #{format_reason(reason)}"
   end
 
+  defp default_message(:stream, _status, _body, %{"message" => msg})
+       when is_binary(msg) and msg != "" do
+    "llama-server stream error: #{msg}"
+  end
+
   defp default_message(:stream, _status, _body, reason) do
     "llama-server stream error: #{format_reason(reason)}"
   end

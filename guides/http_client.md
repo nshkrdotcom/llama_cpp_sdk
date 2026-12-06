@@ -68,7 +68,17 @@ end)
 Streaming works on `chat/2` (`chat_completions/2`), `completions/2`,
 `responses/2`, `messages/2`, `completion/2`, and `infill/2`. Non-2xx responses
 return `{:error, %LlamaCppSdk.Error{type: :http, status: status}}` before the
-stream starts.
+stream starts. Streams are demand-driven, can be enumerated in another process
+within `:stream_attach_timeout` (default 30s), drain cleanly on early consumer
+exit, and enforce each route's terminal SSE completion marker (`[DONE]`,
+`message_stop`, `response.completed`/`response.incomplete`, or native
+`stop: true`), raising `%LlamaCppSdk.Error{type: :stream}` if the stream ends
+early or emits a provider failure frame.
+
+> Note on locality: `LlamaCppSdk.local?/1` and `LlamaCppSdk.locality/1` inspect
+> the configured HTTP destination (`localhost`, `127.0.0.0/8`, or `::1`). They
+> do not verify whether a local reverse proxy or tunnel forwards traffic to a
+> remote server.
 
 ## Structured Output (JSON Schema & GBNF Grammar)
 
